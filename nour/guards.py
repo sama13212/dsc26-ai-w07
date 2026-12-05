@@ -1,32 +1,90 @@
-"""PII detection and redaction for pharmacist notes. You write this file."""
+
 from __future__ import annotations
+
+import re
+from datetime import date
+
+
+_DIGIT_TRANSLATION = str.maketrans(
+    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+    "01234567890123456789"
+)
+
+_DIGIT = r"[0-9]"
+
+ID_PATTERN = re.compile(r"(?<![0-9])[23][0-9]{13}(?![0-9])")
+
+PHONE_PATTERN = re.compile(
+    r"(?<![0-9+])"
+    r"(?:(?:\+?2|0[ -]?0[ -]?2)[ -]?)?"
+    r"0[ -]?1[ -]?[0125]"
+    r"(?:[ -]?[0-9]){8}"
+    r"(?![0-9])"
+)
+
+GOVERNORATES = {
+    "01", "02", "03", "04",
+    "11", "12", "13", "14", "15", "16", "17", "18", "19",
+    "21", "22", "23", "24", "25", "26", "27", "28", "29",
+    "31", "32", "33", "34", "35", "88"
+}
 
 
 def find_pii(text: str) -> list[dict]:
-    """Find Egyptian national IDs and mobile phone numbers in `text`.
+    translated = text.translate(_DIGIT_TRANSLATION)
+    findings = []
 
-    Returns a list of `{"type": "NATIONAL_ID" | "PHONE", "start": int, "end": int}`, offsets
-    into the original `text`, sorted by `start`. Digits may be ASCII, Arabic-Indic (٠-٩) or
-    Persian (۰-۹), in any mix within one match.
+    for match in ID_PATTERN.finditer(translated):
+        value = match.group()
 
-    NATIONAL_ID: exactly 14 consecutive digits not touching other digits on either side; the
-    first digit is 2 or 3 (selects the century); digits 2-7 are a real calendar date YYMMDD in
-    that century; digits 8-9 are a known governorate code (01-04, 11-19, 21-29, 31-35, 88). The
-    14th digit is not checked.
+        year = int(value[1:3])
+        month = int(value[3:5])
+        day = int(value[5:7])
+        governorate = value[7:9]
 
-    PHONE: an Egyptian mobile number: `0`, then `1`, then one of `0 1 2 5`, then eight more
-    digits; optionally preceded by a country prefix `+2`, `002` or `2`; single spaces or dashes
-    may separate digit groups; not preceded by a digit or `+` that is not part of the match, and
-    not followed by a digit.
+        year += 1900 if value[0] == "2" else 2000
 
-    A national ID match wins over an overlapping phone match.
-    """
-    raise NotImplementedError
+        if governorate not in GOVERNORATES:
+            continue
+
+        try:
+            date(year, month, day)
+        except ValueError:
+            continue
+
+        findings.append({
+            "type": "NATIONAL_ID",
+            "start": match.start(),
+            "end": match.end()
+        })
+
+    for match in PHONE_PATTERN.finditer(translated):
+        start, end = match.span()
+
+        if any(
+            item["start"] < end and item["end"] > start
+            for item in findings
+        ):
+            continue
+
+        findings.append({
+            "type": "PHONE",
+            "start": start,
+            "end": end
+        })
+
+    return sorted(findings, key=lambda item: item["start"])
 
 
 def redact(text: str) -> tuple[str, list[dict]]:
-    """Replace each PII match with `[NATIONAL_ID]` or `[PHONE]`.
+    findings = find_pii(text)
+    result = text
 
-    Returns `(new_text, find_pii(text))`. Text without PII comes back unchanged.
-    """
-    raise NotImplementedError
+    for item in reversed(findings):
+        result = (
+            result[:item["start"]]
+            + f'[{item["type"]}]'
+            + result[item["end"]:]
+        )
+
+    return result, findings
